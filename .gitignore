@@ -1,0 +1,12 @@
+bin/
+obj/
+*.user
+.vs/
+.idea/
+TestResults/
+# devenv
+.devenv*
+devenv.local.nix
+.direnv/
+# devspace
+.devspace/
