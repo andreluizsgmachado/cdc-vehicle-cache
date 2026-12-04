@@ -44,6 +44,18 @@ Código: `src/VehicleCache.Core/Versions.cs`, `src/VehicleCache.Core/Valkey/LuaS
 | Chave das mensagens | `vehicle_id` como chave em positions é opcional | A correção não depende do particionamento, porque a gravação é independente da ordem | 🕓 |
 | Update/delete em positions, truncate | Ignorados | A tabela é só-inserção por definição | ✅ |
 
+## 4.1 Ambiente local
+
+| Decisão | Escolha | Por quê | Status |
+|---|---|---|---|
+| ⚠️ Política de memória do Valkey | `maxmemory-policy noeviction`, explícito | Se o Valkey descartasse um marcador `{deleted:1}`, uma posição atrasada **ressuscitaria** o veículo apagado. Se descartasse um campo de versão, eventos velhos voltariam a vencer. Sem memória, é melhor o Valkey recusar a gravação (o worker tenta de novo) do que corromper o cache em silêncio. | ✅ |
+| Valkey sem persistência | `--save ""`, `--appendonly no` | O cache é só uma projeção; quem o reconstrói é o replay do CDC, não o disco | ✅ |
+| Postgres efêmero | Dados em `emptyDir` | Cada `just up` começa de um estado limpo e reproduzível | ✅ |
+| Schema numa fonte só | O ConfigMap do Postgres é gerado a partir de `db/schema.sql` | O mesmo arquivo serve aos testes e ao cluster, sem cópia que possa divergir | ✅ |
+| ⚠️ Contexto do kubectl explícito | Todo `kubectl` do justfile usa `--context kind-cdc-vehicle-cache` | Nunca encosta em outro cluster que a máquina acesse, mesmo que o contexto atual do usuário mude | ✅ |
+| Usuário do Debezium | No ambiente local, o Debezium usa o mesmo usuário `fleet` (superusuário da imagem) | Simplicidade num cluster descartável. **Em produção:** um usuário dedicado com permissão de replicação e uma publication criada pelo dono das tabelas. | 🕓 |
+| Dimensionamento | Limites de memória em cada componente; alvo de ~3,5 GB para a stack inteira | Cabe nos 7 GB do WSL e em máquinas de avaliadores com 8 GB | 🟡 Postgres + Valkey + nó do Kubernetes: **714 MB** medidos |
+
 ## 5. O worker
 
 | Decisão | Escolha | Por quê | Trade-off aceito | Status |

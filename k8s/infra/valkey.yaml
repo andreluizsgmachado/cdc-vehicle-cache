@@ -1,0 +1,48 @@
+# Read model. No persistence: the cache is a pure projection of CDC and is rebuilt by replay.
+# maxmemory-policy MUST be noeviction: evicting a vehicle's tombstone ({deleted:1}) would let a late
+# position resurrect a deleted vehicle, and evicting a version field would let stale events win.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: valkey
+  namespace: fleet
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: valkey
+  template:
+    metadata:
+      labels:
+        app: valkey
+    spec:
+      containers:
+        - name: valkey
+          image: valkey/valkey:8.1
+          args: ["valkey-server", "--save", "", "--appendonly", "no", "--maxmemory-policy", "noeviction"]
+          ports:
+            - containerPort: 6379
+          readinessProbe:
+            exec:
+              command: ["valkey-cli", "ping"]
+            periodSeconds: 3
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              memory: 256Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: valkey
+  namespace: fleet
+spec:
+  selector:
+    app: valkey
+  ports:
+    - port: 6379
+      targetPort: 6379
