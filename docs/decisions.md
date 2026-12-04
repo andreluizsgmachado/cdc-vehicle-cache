@@ -38,11 +38,24 @@ Código: `src/VehicleCache.Core/Versions.cs`, `src/VehicleCache.Core/Valkey/LuaS
 
 | Decisão | Escolha | Por quê | Status |
 |---|---|---|---|
-| Envelope | Envelope completo do Debezium (sem o SMT que desembrulha), JSON com `schemas.enable=false` | O worker precisa de `op`, `source.lsn` e `source.snapshot` | 🕓 (o parser já espera esse formato ✅) |
-| Tombstones do Kafka | Ignorados; o worker usa o evento `op=d`. Plano: `tombstones.on.delete=false`. | Uma mensagem com valor nulo não carrega LSN | ✅ worker / 🕓 conector |
-| ⚠️ Retenção dos tópicos | `cleanup.policy=delete` com retenção infinita no e2e | Log compaction quebra o replay: o veículo apagado some do tópico, e o cache reconstruído não teria o marcador `deleted` | 🕓 |
-| Chave das mensagens | `vehicle_id` como chave em positions é opcional | A correção não depende do particionamento, porque a gravação é independente da ordem | 🕓 |
+| Versões | Kafka 4.4.0 (KRaft, sem ZooKeeper) e Debezium 3.7.1.Final (imagem oficial em quay.io), as mais recentes estáveis | Escolhidas consultando os registros de imagens, não de memória | ✅ |
+| Envelope | Envelope completo do Debezium (sem o SMT que desembrulha), JSON com `schemas.enable=false` | O worker precisa de `op`, `source.lsn` e `source.snapshot` | ✅ |
+| Tombstones do Kafka | `tombstones.on.delete=false`; o worker usa o evento `op=d` (e ignora tombstones, por segurança) | Uma mensagem com valor nulo não carrega LSN | ✅ |
+| ⚠️ Retenção dos tópicos | Criados explicitamente com `cleanup.policy=delete`, `retention.ms=-1`, `retention.bytes=-1` | Log compaction quebra o replay: o veículo apagado some do tópico, e o cache reconstruído não teria o marcador `deleted` | ✅ |
+| ⚠️ Kafka não cria tópicos sozinho | `auto.create.topics.enable=false` | Se o Debezium tentasse escrever num tópico inesperado, ele nasceria com a retenção padrão. Assim o erro aparece na hora. | ✅ |
+| Chave das mensagens | `message.key.columns=public.positions:vehicle_id` | Posições do mesmo veículo caem na mesma partição (localidade). A correção **não depende** disso. | ✅ |
+| Senha fora do JSON do conector | `${env:FLEET_DB_PASSWORD}`, resolvida pelo `EnvVarConfigProvider` do Kafka a partir do Secret | O arquivo do conector vai para o git sem segredo | ✅ |
+| Registro idempotente do conector | `PUT /connectors/fleet-cdc/config` e espera conector e task em `RUNNING` | Rodar `just cdc` de novo não duplica nada; se a task falhar, o erro é mostrado | ✅ |
 | Update/delete em positions, truncate | Ignorados | A tabela é só-inserção por definição | ✅ |
+
+**Validado com eventos reais** (fixture em `tests/VehicleCache.Tests/Fixtures/debezium-3.7.1-postgres17.jsonl`, coberta por teste de contrato):
+
+| Fato observado | Consequência |
+|---|---|
+| Todos os registros do snapshot têm **o mesmo** `source.lsn` (o ponto consistente) | Confirma que a fase (snapshot × streaming) é necessária na versão do estado |
+| Timestamps chegam como texto ISO com microssegundos; coordenadas como número JSON | O parser estava certo |
+| ⚠️ No delete, o `before` traz só a chave primária de verdade: as colunas `NOT NULL` vêm preenchidas com valores falsos (`""`, `1970-01-01`) por causa do `REPLICA IDENTITY DEFAULT` | **Nunca confiar em nada do `before` de um delete além da chave primária.** O parser só lê o `id`. |
+| Update vem com `before: null` | O parser usa só o `after` |
 
 ## 4.1 Ambiente local
 
@@ -53,8 +66,8 @@ Código: `src/VehicleCache.Core/Versions.cs`, `src/VehicleCache.Core/Valkey/LuaS
 | Postgres efêmero | Dados em `emptyDir` | Cada `just up` começa de um estado limpo e reproduzível | ✅ |
 | Schema numa fonte só | O ConfigMap do Postgres é gerado a partir de `db/schema.sql` | O mesmo arquivo serve aos testes e ao cluster, sem cópia que possa divergir | ✅ |
 | ⚠️ Contexto do kubectl explícito | Todo `kubectl` do justfile usa `--context kind-cdc-vehicle-cache` | Nunca encosta em outro cluster que a máquina acesse, mesmo que o contexto atual do usuário mude | ✅ |
-| Usuário do Debezium | No ambiente local, o Debezium usa o mesmo usuário `fleet` (superusuário da imagem) | Simplicidade num cluster descartável. **Em produção:** um usuário dedicado com permissão de replicação e uma publication criada pelo dono das tabelas. | 🕓 |
-| Dimensionamento | Limites de memória em cada componente; alvo de ~3,5 GB para a stack inteira | Cabe nos 7 GB do WSL e em máquinas de avaliadores com 8 GB | 🟡 Postgres + Valkey + nó do Kubernetes: **714 MB** medidos |
+| Usuário do Debezium | No ambiente local, o Debezium usa o mesmo usuário `fleet` (superusuário da imagem) | Simplicidade num cluster descartável. **Em produção:** um usuário dedicado com permissão de replicação e uma publication criada pelo dono das tabelas. | ✅ (local) |
+| Dimensionamento | Limites de memória em cada componente; alvo de ~3,5 GB para a stack inteira | Cabe nos 7 GB do WSL e em máquinas de avaliadores com 8 GB | 🟡 Medido: 714 MB (Postgres + Valkey + nó); **2,4 GB** com Kafka e Connect. Falta o worker. |
 
 ## 5. O worker
 
@@ -123,4 +136,4 @@ Código: `tests/VehicleCache.Tests/`, `src/VehicleCache.Scenario/`, `src/Vehicle
 - [ ] Pular mensagem malformada ou travar a partição e alertar?
 - [ ] Confirmar a interpretação de "updates fora de ordem" (o cache segue o banco).
 - [ ] Expor `state_ver`/`pos_ver` ao leitor ou isolar em outra estrutura?
-- [ ] Validar no ambiente real: qual `lsn` o Debezium usa nos eventos do snapshot e o formato dos timestamps no JSON.
+- [x] Validar no ambiente real: qual `lsn` o Debezium usa nos eventos do snapshot e o formato dos timestamps no JSON. → Snapshot usa um LSN único (o ponto consistente); timestamps em ISO com µs. Ver seção 4.
