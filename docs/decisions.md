@@ -1,0 +1,108 @@
+# Registro de decisões — CDC Vehicle Cache
+
+> Documento de trabalho: base para o ADR final. Cada decisão traz **o que**, **por quê** e **o que foi descartado**.
+> Status: ✅ implementado e testado · 🕓 decidido, ainda não implementado.
+> ⚠️ = decisão com alta chance de ser questionada na entrevista.
+
+## 1. A ideia central de correção
+
+| Decisão | Escolha | Por quê | Descartado | Status |
+|---|---|---|---|---|
+| ⚠️ Modelo de gravação | Cada grupo de campos (estado, posição) guarda uma versão. Só grava se a versão nova for **estritamente maior** ("a última escrita vence", com ordem total). | "Ficar com o máximo" dá o mesmo resultado em **qualquer ordem e com qualquer repetição**. Resolve fora de ordem, duplicados, restart e replay com o mesmo mecanismo. | Gravar sem condição (`SET` cego): passa na demo e corrompe o cache com eventos atrasados | ✅ |
+| Atomicidade | Scripts Lua no Valkey: comparar e gravar viram uma operação só, sempre numa única chave | Sem corrida entre ler a versão e gravar. Compatível com Valkey em cluster. | `WATCH/MULTI` (exige retry, mais frágil) | ✅ |
+| Formato da versão | Texto com zeros à esquerda e largura fixa, comparado como texto | Números no Lua são `double` e perdem precisão acima de 2⁵³ (LSN de 64 bits, timestamp em µs) | Comparar como número no Lua | ✅ |
+
+Código: `src/VehicleCache.Core/Versions.cs`, `src/VehicleCache.Core/Valkey/LuaScripts.cs`
+
+## 2. O que significa "mais novo"
+
+| Decisão | Escolha | Por quê | Descartado | Status |
+|---|---|---|---|---|
+| ⚠️ Ordem do estado | `(fase, LSN)`: fase 0 = snapshot (`op=r`), fase 1 = streaming | O cache espelha a **ordem de commit do banco**. Para a mesma linha, o lock de linha do Postgres garante que o LSN cresce na ordem de commit. | `updated_at` (dado de negócio, pode andar para trás); `ts_ms` (resolução de ms, empata; no snapshot marca a hora da leitura) | ✅ |
+| ⚠️ Por que a fase existe | Qualquer evento de streaming vence qualquer evento do snapshot | Uma transação pode escrever no WAL **antes** do ponto do snapshot e fazer commit **depois**: o evento chega com LSN menor que o do snapshot. Comparando só o LSN, a mudança real seria descartada. | Usar só o LSN | ✅ |
+| ⚠️ Ordem da posição | `(recordedAt, LSN)` | "Onde está agora" é uma pergunta sobre a hora do registro. O LSN só desempata, para o replay ser determinístico. | Ordem de chegada ou só o LSN (uma posição antiga inserida depois venceria) | ✅ |
+| "Updates fora de ordem" | Interpretação: o `updated_at` anda para trás, mas o banco grava a mudança por último. **O cache segue o banco.** | O Postgres é a fonte da verdade; o cache não deve discordar dele | Ordenar por `updated_at` | ✅ |
+
+## 3. Deletes, corridas e casos de borda
+
+| Decisão | Escolha | Por quê | Descartado | Status |
+|---|---|---|---|---|
+| ⚠️ Delete é definitivo | Apaga todos os campos e deixa só `{deleted: "1"}`. Depois disso, qualquer evento daquele veículo é ignorado. | "Posição e depois delete" e "delete e depois posição" terminam no mesmo hash | `DEL` (posição atrasada recria o veículo); TTL no marcador (mesmo problema depois que expira); recriar o veículo comparando LSNs entre tabelas (o resultado depende da ordem) | ✅ |
+| ⚠️ Premissa: IDs nunca são reutilizados | UUID na tabela `vehicles` | É o que torna o delete definitivo seguro | — (limitação documentada) | ✅ |
+| Posição antes do veículo | Grava a posição; o estado fica ausente | A posição tem valor por si só; o evento do veículo chega depois | Guardar pendências em memória no worker (se perdem no restart e quebram o replay) | ✅ |
+| `DECOMMISSIONED` | É só mais um estado, não um delete | Veículo desativado continua existindo no banco | Tratar como delete | ✅ |
+| Relógio de dispositivo no futuro | Ignora posição com `recordedAt` mais de 5 min depois da hora do commit (`source.ts_ms`) | Evita "travar" a posição para sempre. Usa dados do próprio evento, então continua determinístico. | Comparar com o relógio do worker (quebra o replay) | ✅ |
+| Nada vem do relógio do worker | `state_updated_at` vem do evento | Replay idêntico exige que o cache seja função só dos eventos | Gravar a hora do processamento | ✅ |
+
+## 4. Configuração do CDC e do Kafka
+
+| Decisão | Escolha | Por quê | Status |
+|---|---|---|---|
+| Envelope | Envelope completo do Debezium (sem o SMT que desembrulha), JSON com `schemas.enable=false` | O worker precisa de `op`, `source.lsn` e `source.snapshot` | 🕓 (o parser já espera esse formato ✅) |
+| Tombstones do Kafka | Ignorados; o worker usa o evento `op=d`. Plano: `tombstones.on.delete=false`. | Uma mensagem com valor nulo não carrega LSN | ✅ worker / 🕓 conector |
+| ⚠️ Retenção dos tópicos | `cleanup.policy=delete` com retenção infinita no e2e | Log compaction quebra o replay: o veículo apagado some do tópico, e o cache reconstruído não teria o marcador `deleted` | 🕓 |
+| Chave das mensagens | `vehicle_id` como chave em positions é opcional | A correção não depende do particionamento, porque a gravação é independente da ordem | 🕓 |
+| Update/delete em positions, truncate | Ignorados | A tabela é só-inserção por definição | ✅ |
+
+## 5. O worker
+
+| Decisão | Escolha | Por quê | Trade-off aceito | Status |
+|---|---|---|---|---|
+| ⚠️ Garantia de entrega | At-least-once: `EnableAutoOffsetStore=false`, e `StoreOffset` só **depois** que o Valkey confirma | Nunca perde evento; reprocessar é inofensivo porque tudo é idempotente | Exactly-once entre Kafka e Valkey exigiria transação distribuída, e não é necessário | ✅ |
+| ⚠️ Falha no Valkey | Tenta de novo indefinidamente, com espera crescente até 5 s | Nunca pula um evento válido | A partição para enquanto o Valkey estiver fora, e o atraso cresce | ✅ |
+| ⚠️ Mensagem malformada | Registra no log e **pula** | Não trava a partição para sempre | **Aquele evento se perde.** Próximo passo: DLQ. | ✅ |
+| Concorrência | Um consumer para os 2 tópicos, um evento por vez | Simples; vazão não é requisito do case | Daria para paralelizar por partição com segurança | ✅ |
+| CQRS | No nível da arquitetura, sim (Postgres = escrita, Valkey = leitura, worker = projetor). Sem framework dentro do worker. | O worker não tem commands nem queries | — | ✅ |
+| Bibliotecas | Confluent.Kafka 2.16 (oficial, sobre librdkafka) e StackExchange.Redis 2.8 (madura, compatível com Valkey) | Estáveis e conhecidas | Não migrei para a StackExchange.Redis 3.x (major nova, não testada aqui) | ✅ |
+
+Código: `src/VehicleCache.Worker/CdcProjectionWorker.cs`
+
+> Não é Event Sourcing: a fonte da verdade são as tabelas do Postgres; os eventos CDC são mudanças de linha, não eventos de domínio. É um **modelo de leitura materializado alimentado por CDC**.
+
+## 6. Modelo de dados
+
+| Decisão | Escolha | Por quê | Status |
+|---|---|---|---|
+| Um hash por veículo | `vehicle:{id}` com estado e posição juntos | Uma leitura responde as duas perguntas | ✅ |
+| Versões dentro do hash | `state_ver` e `pos_ver` ficam visíveis ao leitor | Cada script mexe numa chave só; a alternativa exige scripts com várias chaves | ✅ |
+| ⚠️ Sem chave estrangeira de `positions` para `vehicles` | Permite posição antes do veículo; delete em cascata geraria eventos de delete numa tabela só-inserção | — | ✅ |
+| Coluna `plate` | Existe, mas não vai para o cache | Mostra que o worker ignora colunas que não interessam | ✅ |
+
+**Como o leitor interpreta o hash:**
+
+| Conteúdo | Significado |
+|---|---|
+| Vazio | Veículo desconhecido |
+| `deleted=1` | Veículo não existe mais |
+| Tem `lat`/`lng`, sem `state` | Posição chegou antes do cadastro |
+
+Código: `db/schema.sql`, `src/VehicleCache.Core/Valkey/ViewSchema.cs`
+
+## 7. Testes e e2e
+
+| Decisão | Escolha | Por quê | Status |
+|---|---|---|---|
+| ⚠️ Teste de convergência | Valkey real, 200 ordens aleatórias, cada evento entregue 2 vezes | Mais forte que a garantia do Kafka (ordem só dentro da partição). Checagem de mutação: trocar a gravação por `SET` cego faz o teste falhar. | ✅ |
+| ⚠️ Gabarito independente | `VehicleCache.Scenario` **não usa** o código do worker | Um bug compartilhado passaria nos dois | ✅ |
+| Cenário por seed | Writer e verificador regeneram o mesmo cenário | Nenhum arquivo precisa ser passado entre pods | ✅ writer / 🕓 verificador |
+| Uma seed nova por execução do e2e | IDs únicos a cada rodada | Consequência da premissa "IDs nunca são reutilizados" | 🕓 |
+| Writer sequencial | Uma transação por operação | A ordem de commit fica igual à ordem do cenário; o gabarito fica exato | ✅ |
+| Hora base fixa (2026-01-01) | Dados determinísticos | E nunca "no futuro" em relação ao commit | ✅ |
+
+Código: `tests/VehicleCache.Tests/`, `src/VehicleCache.Scenario/`
+
+## 8. Pontos fracos conhecidos (admitir antes de perguntarem)
+
+1. **Reuso de ID** depois de um delete quebra o modelo (premissa documentada).
+2. **Novo snapshot depois de perder eventos:** os eventos do snapshot têm fase 0 e perdem para dados velhos do streaming. Saída: reconstruir o cache do zero.
+3. **Mensagem malformada é perdida.** Falta a DLQ.
+4. **Marcadores de delete crescem para sempre.** Falta uma limpeza offline.
+5. **Retenção infinita no Kafka** não é viável em produção; lá, o replay partiria de um snapshot.
+6. **O writer não testa transações concorrentes** (grava uma coisa de cada vez).
+
+## 9. Em aberto (revisar antes da entrega)
+
+- [ ] Pular mensagem malformada ou travar a partição e alertar?
+- [ ] Confirmar a interpretação de "updates fora de ordem" (o cache segue o banco).
+- [ ] Expor `state_ver`/`pos_ver` ao leitor ou isolar em outra estrutura?
+- [ ] Validar no ambiente real: qual `lsn` o Debezium usa nos eventos do snapshot e o formato dos timestamps no JSON.
