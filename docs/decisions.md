@@ -66,8 +66,11 @@ Código: `src/VehicleCache.Core/Versions.cs`, `src/VehicleCache.Core/Valkey/LuaS
 | Postgres efêmero | Dados em `emptyDir` | Cada `just up` começa de um estado limpo e reproduzível | ✅ |
 | Schema numa fonte só | O ConfigMap do Postgres é gerado a partir de `db/schema.sql` | O mesmo arquivo serve aos testes e ao cluster, sem cópia que possa divergir | ✅ |
 | ⚠️ Contexto do kubectl explícito | Todo `kubectl` do justfile usa `--context kind-cdc-vehicle-cache` | Nunca encosta em outro cluster que a máquina acesse, mesmo que o contexto atual do usuário mude | ✅ |
+| Build e deploy da aplicação | DevSpace gera as 3 imagens .NET com o Docker local, carrega no nó do `kind` (sem registry) e aplica os manifests trocando a tag | É a ferramenta pedida pelo case. Tags aleatórias a cada build forçam o Kubernetes a trocar o pod quando o código muda. | ✅ |
+| Writers e verificador como pods "de prontidão" | Ficam parados (`sleep infinity`); o justfile dispara os comandos com `kubectl exec` | O `exec` mantém a saída padrão (dados do `dump`) separada da saída de erro (progresso). Cada um aparece como container próprio no C4. | ✅ |
+| ⚠️ O worker não tem credencial do banco | O manifest do worker só recebe endereços do Kafka e do Valkey | Torna a restrição "só a partir do CDC" **estrutural**: o worker não conseguiria consultar o Postgres nem se quisesse | ✅ |
 | Usuário do Debezium | No ambiente local, o Debezium usa o mesmo usuário `fleet` (superusuário da imagem) | Simplicidade num cluster descartável. **Em produção:** um usuário dedicado com permissão de replicação e uma publication criada pelo dono das tabelas. | ✅ (local) |
-| Dimensionamento | Limites de memória em cada componente; alvo de ~3,5 GB para a stack inteira | Cabe nos 7 GB do WSL e em máquinas de avaliadores com 8 GB | 🟡 Medido: 714 MB (Postgres + Valkey + nó); **2,4 GB** com Kafka e Connect. Falta o worker. |
+| Dimensionamento | Limites de memória em cada componente; alvo de ~3,5 GB para a stack inteira | Cabe nos 7 GB do WSL e em máquinas de avaliadores com 8 GB | ✅ Medido com a stack completa (incluindo worker, writers e verificador): **2,6 GB** no nó do `kind`. Abaixo do alvo. |
 
 ## 5. O worker
 

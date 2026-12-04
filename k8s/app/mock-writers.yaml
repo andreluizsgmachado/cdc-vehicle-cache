@@ -1,0 +1,35 @@
+# Mock writers: idle pod, driven by `just write` (kubectl exec). Writes to PostgreSQL only.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: mock-writers
+  namespace: fleet
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: mock-writers
+  template:
+    metadata:
+      labels:
+        app: mock-writers
+    spec:
+      enableServiceLinks: false
+      containers:
+        - name: mock-writers
+          image: cdc-vehicle-cache/mock-writers   # tag injected by devspace
+          command: ["sleep", "infinity"]
+          env:
+            - name: PGPASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: postgres
+                  key: POSTGRES_PASSWORD
+            - name: PG_CONNECTION
+              value: "Host=postgres;Username=fleet;Password=$(PGPASSWORD);Database=fleet"
+          resources:
+            requests:
+              cpu: 50m
+              memory: 32Mi
+            limits:
+              memory: 256Mi

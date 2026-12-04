@@ -61,6 +61,24 @@ _connector:
     done
     echo "connector did not reach RUNNING"; exit 1
 
+# Build the .NET images and deploy worker, mock writers and verifier (devspace)
+app: cdc
+    devspace deploy --kube-context kind-{{cluster}} --namespace {{ns}} --no-warn
+    {{kc}} rollout status deploy/worker --timeout=180s
+    {{kc}} rollout status deploy/mock-writers --timeout=120s
+    {{kc}} rollout status deploy/verifier --timeout=120s
+
+# Whole environment: cluster, infra, CDC and app
+up: app
+
+# Run the mock writers for a scenario (PostgreSQL only). Extra flags: --vehicles, --rate, ...
+write seed="42" *flags="":
+    {{kc}} exec deploy/mock-writers -- dotnet VehicleCache.MockWriters.dll write --seed {{seed}} {{flags}}
+
+# Check the Valkey view against the oracle for a scenario (same flags as `write`)
+verify seed="42" *flags="":
+    {{kc}} exec deploy/verifier -- dotnet VehicleCache.Verifier.dll verify --seed {{seed}} {{flags}}
+
 # Print the CDC events of a topic from the beginning (e.g. just consume fleet.public.vehicles)
 consume topic max="20":
     {{kc}} exec deploy/kafka -- /opt/kafka/bin/kafka-console-consumer.sh --bootstrap-server localhost:9092 \
