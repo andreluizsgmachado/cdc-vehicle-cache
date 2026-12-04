@@ -71,6 +71,10 @@ app: cdc
 # Whole environment: cluster, infra, CDC and app
 up: app
 
+# Full end-to-end check: brings everything up, then writes, crashes the worker, verifies and replays
+e2e: up
+    CLUSTER={{cluster}} NS={{ns}} bash scripts/e2e.sh
+
 # Run the mock writers for a scenario (PostgreSQL only). Extra flags: --vehicles, --rate, ...
 write seed="42" *flags="":
     {{kc}} exec deploy/mock-writers -- dotnet VehicleCache.MockWriters.dll write --seed {{seed}} {{flags}}
