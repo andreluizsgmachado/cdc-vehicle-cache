@@ -84,12 +84,18 @@ Código: `db/schema.sql`, `src/VehicleCache.Core/Valkey/ViewSchema.cs`
 |---|---|---|---|
 | ⚠️ Teste de convergência | Valkey real, 200 ordens aleatórias, cada evento entregue 2 vezes | Mais forte que a garantia do Kafka (ordem só dentro da partição). Checagem de mutação: trocar a gravação por `SET` cego faz o teste falhar. | ✅ |
 | ⚠️ Gabarito independente | `VehicleCache.Scenario` **não usa** o código do worker | Um bug compartilhado passaria nos dois | ✅ |
-| Cenário por seed | Writer e verificador regeneram o mesmo cenário | Nenhum arquivo precisa ser passado entre pods | ✅ writer / 🕓 verificador |
+| Cenário por seed | Writer e verificador regeneram o mesmo cenário | Nenhum arquivo precisa ser passado entre pods | ✅ |
+| ⚠️ Quando o `verify` pode parar | Consulta o Valkey até cada veículo bater com o gabarito | Cada campo só avança até o valor final (versão máxima). Uma vez que tudo bate, **nenhum evento posterior desfaz**: o "match" é estável, sem precisar medir o lag do consumer. | ✅ |
+| Formatação independente no verificador | Timestamps e coordenadas esperados são formatados pelo próprio verificador, sem usar o código do worker | Um bug de representação no worker (precisão, arredondamento) também é pego. Só os nomes de chave e campos são compartilhados, porque são o contrato com os leitores. | ✅ |
+| Escopo do `verify` | Compara só os veículos da seed atual e ignora `state_ver`/`pos_ver` | Funciona num ambiente que já tem execuções anteriores. As versões são detalhe interno. | ✅ |
+| ⚠️ Checagem de replay | `dump` antes; depois do replay, `replay-check` consulta até o SHA-256 do cache canônico ficar idêntico | "Idêntico" é medido byte a byte, versões incluídas. Pela mesma propriedade de convergência, igualdade final é a condição de parada. | ✅ verificador / 🕓 orquestração no `just` |
+| Saída do verificador | Dados vão para a saída padrão; progresso e diagnóstico vão para a saída de erro | Dá para rodar dentro do cluster via `kubectl exec -i` e redirecionar o dump para um arquivo local | ✅ |
+| Simulação do Debezium em teste | As operações do cenário viram eventos CDC em memória (posição na sequência = LSN), embaralhados e entregues 2 vezes | Testa o caminho inteiro (cenário → projeção → Valkey → verificador) sem Kafka. Há também testes negativos: evento perdido e veículo ausente são acusados. | ✅ |
 | Uma seed nova por execução do e2e | IDs únicos a cada rodada | Consequência da premissa "IDs nunca são reutilizados" | 🕓 |
 | Writer sequencial | Uma transação por operação | A ordem de commit fica igual à ordem do cenário; o gabarito fica exato | ✅ |
 | Hora base fixa (2026-01-01) | Dados determinísticos | E nunca "no futuro" em relação ao commit | ✅ |
 
-Código: `tests/VehicleCache.Tests/`, `src/VehicleCache.Scenario/`
+Código: `tests/VehicleCache.Tests/`, `src/VehicleCache.Scenario/`, `src/VehicleCache.Verifier/`
 
 ## 8. Pontos fracos conhecidos (admitir antes de perguntarem)
 

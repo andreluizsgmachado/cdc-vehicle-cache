@@ -11,6 +11,11 @@
 |---|---|
 | `src/VehicleCache.Core` | Pure parsing/versioning + Valkey Lua conditional writes |
 | `src/VehicleCache.Worker` | `BackgroundService` consuming both CDC topics |
+| `src/VehicleCache.Scenario` | Deterministic seeded scenario + independent oracle (expected view) |
+| `src/VehicleCache.MockWriters` | Vehicle and position writers (PostgreSQL only) |
+| `src/VehicleCache.Verifier` | `verify` (view vs oracle), `dump` and `replay-check` (identical rebuild) |
+| `db/schema.sql` | Source tables captured by Debezium |
+| `docs/decisions.md` | Decision log (basis for the ADR) |
 | `tests/VehicleCache.Tests` | Unit tests + convergence property test against real Valkey (Testcontainers) |
 
 ## Commands (target)
