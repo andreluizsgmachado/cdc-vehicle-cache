@@ -1,0 +1,66 @@
+# Kafka Connect with the Debezium connectors (official Debezium image).
+# The DB password is injected from the postgres Secret and resolved by Kafka's EnvVarConfigProvider,
+# so the connector config (k8s/cdc/fleet-connector.json) holds no secret.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: connect
+  namespace: fleet
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: connect
+  template:
+    metadata:
+      labels:
+        app: connect
+    spec:
+      enableServiceLinks: false   # the image would otherwise guess BOOTSTRAP_SERVERS from service env vars
+      containers:
+        - name: connect
+          image: quay.io/debezium/connect:3.7.1.Final
+          env:
+            - { name: BOOTSTRAP_SERVERS, value: "kafka:9092" }
+            - { name: GROUP_ID, value: "fleet-connect" }
+            - { name: CONFIG_STORAGE_TOPIC, value: "connect-configs" }
+            - { name: OFFSET_STORAGE_TOPIC, value: "connect-offsets" }
+            - { name: STATUS_STORAGE_TOPIC, value: "connect-status" }
+            - { name: CONNECT_CONFIG_STORAGE_REPLICATION_FACTOR, value: "1" }
+            - { name: CONNECT_OFFSET_STORAGE_REPLICATION_FACTOR, value: "1" }
+            - { name: CONNECT_STATUS_STORAGE_REPLICATION_FACTOR, value: "1" }
+            - { name: CONNECT_CONFIG_PROVIDERS, value: "env" }
+            - { name: CONNECT_CONFIG_PROVIDERS_ENV_CLASS, value: "org.apache.kafka.common.config.provider.EnvVarConfigProvider" }
+            - { name: HEAP_OPTS, value: "-Xms256m -Xmx640m" }
+            - name: FLEET_DB_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: postgres
+                  key: POSTGRES_PASSWORD
+          ports:
+            - containerPort: 8083
+          readinessProbe:
+            httpGet:
+              path: /connectors
+              port: 8083
+            periodSeconds: 5
+          resources:
+            requests:
+              cpu: 200m
+              memory: 512Mi
+            limits:
+              memory: 1200Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: connect
+  namespace: fleet
+spec:
+  selector:
+    app: connect
+  ports:
+    - port: 8083
+      targetPort: 8083

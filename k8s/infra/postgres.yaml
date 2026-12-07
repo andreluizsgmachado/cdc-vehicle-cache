@@ -1,0 +1,80 @@
+# Source database. Logical replication is enabled for Debezium (pgoutput).
+# Storage is ephemeral on purpose: every `just up` starts from a clean, reproducible state.
+# Credentials are local-dev only (throwaway cluster), never reused anywhere else.
+apiVersion: v1
+kind: Secret
+metadata:
+  name: postgres
+  namespace: fleet
+stringData:
+  POSTGRES_USER: fleet
+  POSTGRES_PASSWORD: fleet
+  POSTGRES_DB: fleet
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: postgres
+  namespace: fleet
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: postgres
+  template:
+    metadata:
+      labels:
+        app: postgres
+    spec:
+      containers:
+        - name: postgres
+          image: postgres:17
+          args:
+            - "-c"
+            - "wal_level=logical"
+            - "-c"
+            - "max_wal_senders=4"
+            - "-c"
+            - "max_replication_slots=4"
+          envFrom:
+            - secretRef:
+                name: postgres
+          ports:
+            - containerPort: 5432
+          readinessProbe:
+            # -h 127.0.0.1: during the image's init phase the server only listens on the unix socket,
+            # so this succeeds only once the schema has been applied and the final server is up.
+            exec:
+              command: ["pg_isready", "-h", "127.0.0.1", "-U", "fleet", "-d", "fleet"]
+            periodSeconds: 3
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              memory: 512Mi
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/postgresql/data
+            - name: schema
+              mountPath: /docker-entrypoint-initdb.d
+      volumes:
+        - name: data
+          emptyDir: {}
+        - name: schema
+          configMap:
+            name: postgres-schema   # generated from db/schema.sql by the justfile (single source of truth)
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: postgres
+  namespace: fleet
+spec:
+  selector:
+    app: postgres
+  ports:
+    - port: 5432
+      targetPort: 5432

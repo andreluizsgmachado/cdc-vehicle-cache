@@ -1,0 +1,12 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/VehicleCache.Core/VehicleCache.Core.csproj" />
+    <Project Path="src/VehicleCache.Worker/VehicleCache.Worker.csproj" />
+    <Project Path="src/VehicleCache.Scenario/VehicleCache.Scenario.csproj" />
+    <Project Path="src/VehicleCache.MockWriters/VehicleCache.MockWriters.csproj" />
+    <Project Path="src/VehicleCache.Verifier/VehicleCache.Verifier.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/VehicleCache.Tests/VehicleCache.Tests.csproj" />
+  </Folder>
+</Solution>

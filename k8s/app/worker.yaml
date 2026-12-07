@@ -1,0 +1,32 @@
+# The projection worker: Kafka (CDC topics) -> Valkey. Reads CDC only; has no database credentials at all.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: worker
+  namespace: fleet
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: worker
+  template:
+    metadata:
+      labels:
+        app: worker
+    spec:
+      enableServiceLinks: false
+      terminationGracePeriodSeconds: 30   # lets the consumer Close() and commit stored offsets
+      containers:
+        - name: worker
+          image: cdc-vehicle-cache/worker   # tag injected by devspace
+          env:
+            - { name: Worker__KafkaBootstrapServers, value: "kafka:9092" }
+            - { name: Worker__GroupId, value: "vehicle-cache-projector" }
+            - { name: Worker__ValkeyConnection, value: "valkey:6379" }
+            - { name: Logging__LogLevel__Default, value: "Information" }
+          resources:
+            requests:
+              cpu: 100m
+              memory: 64Mi
+            limits:
+              memory: 256Mi

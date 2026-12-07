@@ -1,0 +1,10 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+  </PropertyGroup>
+  <ItemGroup>
+    <!-- Core: only for the read contract (key/field names) and reading the dump. -->
+    <ProjectReference Include="..\VehicleCache.Core\VehicleCache.Core.csproj" />
+    <ProjectReference Include="..\VehicleCache.Scenario\VehicleCache.Scenario.csproj" />
+  </ItemGroup>
+</Project>

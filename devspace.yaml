@@ -1,0 +1,32 @@
+version: v2beta1
+name: cdc-vehicle-cache
+
+# Builds the three .NET images with the local Docker and deploys the app manifests.
+# On a local cluster (kind) images are not pushed anywhere: devspace loads them into the kind node.
+# Infrastructure (Postgres, Kafka, Connect, Valkey) is applied by the justfile before this runs.
+pipelines:
+  deploy: |-
+    build_images --all
+    create_deployments --all
+
+images:
+  worker:
+    image: cdc-vehicle-cache/worker
+    dockerfile: ./src/VehicleCache.Worker/Dockerfile
+    context: ./
+  mock-writers:
+    image: cdc-vehicle-cache/mock-writers
+    dockerfile: ./src/VehicleCache.MockWriters/Dockerfile
+    context: ./
+  verifier:
+    image: cdc-vehicle-cache/verifier
+    dockerfile: ./src/VehicleCache.Verifier/Dockerfile
+    context: ./
+
+deployments:
+  app:
+    kubectl:
+      manifests:
+        - k8s/app/worker.yaml
+        - k8s/app/mock-writers.yaml
+        - k8s/app/verifier.yaml

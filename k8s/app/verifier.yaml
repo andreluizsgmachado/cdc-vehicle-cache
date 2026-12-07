@@ -1,0 +1,29 @@
+# E2E verifier: idle pod, driven by `just verify` / `just e2e` (kubectl exec). Reads Valkey only.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: verifier
+  namespace: fleet
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: verifier
+  template:
+    metadata:
+      labels:
+        app: verifier
+    spec:
+      enableServiceLinks: false
+      containers:
+        - name: verifier
+          image: cdc-vehicle-cache/verifier   # tag injected by devspace
+          command: ["sleep", "infinity"]
+          env:
+            - { name: VALKEY_CONNECTION, value: "valkey:6379" }
+          resources:
+            requests:
+              cpu: 50m
+              memory: 32Mi
+            limits:
+              memory: 256Mi

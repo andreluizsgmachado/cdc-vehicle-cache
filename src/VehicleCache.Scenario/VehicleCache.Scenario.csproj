@@ -1,0 +1,3 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- No dependency on VehicleCache.Core on purpose: the oracle must not share logic with the code under test. -->
+</Project>
