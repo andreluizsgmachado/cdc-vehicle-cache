@@ -137,7 +137,7 @@ ahead of the commit time (`source.ts_ms`) are ignored — deterministic, since b
 | Failure | Behaviour | Trade-off |
 |---|---|---|
 | Valkey unavailable | Retry with backoff (≤ 5 s), never skip; the partition stalls | Lag grows during the outage, but no event is lost |
-| Malformed event | Log and skip | Keeps the partition moving; the skipped event is lost (DLQ is the next step) |
+| Malformed event | Produce the original record (key and value unchanged, source topic/partition/offset and error as headers) to `fleet.dlq`, then store the offset; DLQ produce failures are retried like Valkey failures | Nothing is lost and the partition keeps moving. At-least-once into the DLQ too (a crash after the ack can duplicate it). No automatic reprocessing or alerting. |
 
 ## Alternatives considered
 
@@ -147,6 +147,9 @@ ahead of the commit time (`source.ts_ms`) are ignored — deterministic, since b
 | D1 | `WATCH`/`MULTI` optimistic transaction | Needs retry logic for the same guarantee a single-key script gives atomically |
 | D1 | Separate keys for state, position and versions | Multi-key scripts; loses cluster-safety of single-key atomicity |
 | D2 | Order state by `updated_at` | Business time can go backwards; the cache would disagree with the database |
+| D4 | Versions in a separate key (`vehicle:{id}:ver`) | Multi-key scripts plus a hash tag for cluster; readers gain nothing they cannot get by ignoring two fields |
+| D10 | Skip malformed events | The event is lost silently |
+| D10 | Stall the partition and alert | One bad event stops the whole cache from updating until someone acts |
 | D2 | Order by `ts_ms` | Millisecond resolution (ties); in a snapshot it is read time, not change time |
 | D2 | Compare versions as Lua numbers | Precision loss above 2^53 |
 | D3 | Dedup table of processed offsets/event ids | Redundant with versioned writes; unbounded growth |
@@ -169,9 +172,9 @@ ahead of the commit time (`source.ts_ms`) are ignored — deterministic, since b
 **Negative / accepted trade-offs**
 
 - Tombstones accumulate forever (bounded by the number of deleted vehicles); cleanup needs an offline job.
-- Version fields are visible to readers (implementation detail leaking into the hash).
+- Version fields are visible to readers (implementation detail leaking into the hash). Kept deliberately: see the alternatives.
 - Infinite topic retention is a local/e2e choice; production would bound retention and rebuild from a fresh snapshot.
-- A malformed event is skipped (lost) until a DLQ exists.
+- Dead-lettered events need a human: there is no alert or automatic reprocessing of `fleet.dlq`.
 
 **Where the design breaks**
 
@@ -193,5 +196,4 @@ ahead of the commit time (`source.ts_ms`) are ignored — deterministic, since b
 
 ## Open questions
 
-- Skip vs. stall on malformed events (D10): stalling with an alert is the more conservative production posture.
-- Whether to hide `state_ver`/`pos_ver` from readers (separate key, multi-key script).
+None. Resolved: malformed events go to a DLQ (D10); out-of-order updates follow commit order (D2); versions stay in the hash (D4).

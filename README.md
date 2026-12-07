@@ -39,7 +39,7 @@ just e2e            # brings everything up if needed, then runs the end-to-end c
 | Recipe | What it does |
 |---|---|
 | `just write SEED` / `just verify SEED` | Run one scenario and check it |
-| `just consume fleet.public.vehicles` | Print raw CDC events |
+| `just consume fleet.public.vehicles` | Print raw CDC events (`just consume fleet.dlq` for dead-lettered ones) |
 | `just status` | Pods and memory of the cluster node |
 | `dotnet test VehicleCache.slnx` | Unit, contract and integration tests (needs Docker: real Valkey and PostgreSQL via Testcontainers) |
 

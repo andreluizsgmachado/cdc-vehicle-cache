@@ -115,7 +115,9 @@ Source: `src/VehicleCache.Core/Valkey/LuaScripts.cs`.
 
 | Component | Responsibility |
 |---|---|
-| `CdcProjectionWorker` (`BackgroundService`) | One consumer subscribed to both topics; sequential per message; stores the offset **after** Valkey acks (at-least-once); retries Valkey failures with backoff (never skips); logs and skips malformed events; closes the consumer on shutdown to commit stored offsets |
+| `CdcProjectionWorker` (`BackgroundService`) | One consumer subscribed to both topics; sequential per message; stores the offset **after** Valkey acks (at-least-once); closes the consumer on shutdown to commit stored offsets |
+| `CdcMessageHandler` | Per-record logic: parse, apply to Valkey, or send malformed records to the dead-letter topic; retries Valkey and DLQ failures with backoff (never skips) |
+| `KafkaDeadLetterSink` | Produces the original record + error headers to `fleet.dlq` (acks=all, idempotent) |
 | `DebeziumParser` | Pure function: envelope → `VehicleStateChanged` / `VehicleDeleted` / `PositionRecorded` / `IgnoredChange`; computes versions; normalizes timestamps and coordinates; future-clock guard |
 | `Versions`, `Timestamps` | Version encoding (fixed-width strings); deterministic formatting from event data only |
 | `ValkeyVehicleViewStore` + `LuaScripts` | Executes the conditional write for each change; reports applied / no-op / ignored |
@@ -171,11 +173,11 @@ The order front-loads the correctness argument and the riskiest unknowns, and ke
 
 | Cut | Why | What it would take |
 |---|---|---|
-| Dead-letter topic for malformed events | Time; the failure is logged and visible | Produce the raw record + error to `fleet.dlq`, alert on it |
+| Alerting on / reprocessing of the dead-letter topic | The DLQ itself exists; acting on it is operational | Alert on `fleet.dlq` growth; a replay tool that re-produces fixed records |
 | Metrics (lag, applied / no-op counts) | Not required to prove correctness | `System.Diagnostics.Metrics` + OpenTelemetry exporter |
 | Per-partition parallelism / multiple worker replicas | Throughput was not a requirement; correctness already allows it | Partition-aware processing; scale the deployment |
 | Tombstone cleanup | Bounded by the number of deleted vehicles | Offline job with a safety horizon beyond max event delay |
-| Automated tests for Valkey outage and malformed-event skip | Need fault injection | Toxiproxy or a failing store double |
+| Fault injection against real Valkey/Kafka | Handler logic is covered with in-memory doubles (`CdcMessageHandlerTests`) | Toxiproxy |
 | Production hardening (dedicated Debezium role, TLS/auth, persistent volumes, bounded retention) | Out of scope for a local, throwaway environment | Listed in ADR-0001 consequences |
 
 Time spent: _to be filled in by the author_.

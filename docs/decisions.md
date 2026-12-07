@@ -78,7 +78,7 @@ Código: `src/VehicleCache.Core/Versions.cs`, `src/VehicleCache.Core/Valkey/LuaS
 |---|---|---|---|---|
 | ⚠️ Garantia de entrega | At-least-once: `EnableAutoOffsetStore=false`, e `StoreOffset` só **depois** que o Valkey confirma | Nunca perde evento; reprocessar é inofensivo porque tudo é idempotente | Exactly-once entre Kafka e Valkey exigiria transação distribuída, e não é necessário | ✅ |
 | ⚠️ Falha no Valkey | Tenta de novo indefinidamente, com espera crescente até 5 s | Nunca pula um evento válido | A partição para enquanto o Valkey estiver fora, e o atraso cresce | ✅ |
-| ⚠️ Mensagem malformada | Registra no log e **pula** | Não trava a partição para sempre | **Aquele evento se perde.** Próximo passo: DLQ. | ✅ |
+| ⚠️ Mensagem malformada | Grava a mensagem original (chave e valor intactos) no tópico `fleet.dlq`, com tópico/partição/offset de origem e o erro em headers, e **só depois** guarda o offset | Não trava a partição e não perde nada: o evento fica guardado para análise e reprocessamento. Se o Kafka recusar a gravação na DLQ, tenta de novo com espera crescente, como no Valkey. | Na DLQ também vale at-least-once: um crash depois do ack pode duplicar a mensagem. Nada reprocessa a DLQ automaticamente. Descartado: pular (perde o evento) e travar a partição (um único evento ruim para todo o cache). | ✅ |
 | Concorrência | Um consumer para os 2 tópicos, um evento por vez | Simples; vazão não é requisito do case | Daria para paralelizar por partição com segurança | ✅ |
 | CQRS | No nível da arquitetura, sim (Postgres = escrita, Valkey = leitura, worker = projetor). Sem framework dentro do worker. | O worker não tem commands nem queries | — | ✅ |
 | Bibliotecas | Confluent.Kafka 2.16 (oficial, sobre librdkafka) e StackExchange.Redis 2.8 (madura, compatível com Valkey) | Estáveis e conhecidas | Não migrei para a StackExchange.Redis 3.x (major nova, não testada aqui) | ✅ |
@@ -129,14 +129,14 @@ Código: `tests/VehicleCache.Tests/`, `src/VehicleCache.Scenario/`, `src/Vehicle
 
 1. **Reuso de ID** depois de um delete quebra o modelo (premissa documentada).
 2. **Novo snapshot depois de perder eventos:** os eventos do snapshot têm fase 0 e perdem para dados velhos do streaming. Saída: reconstruir o cache do zero.
-3. **Mensagem malformada é perdida.** Falta a DLQ.
+3. **A DLQ não tem alerta nem reprocessamento automático.** A mensagem fica guardada, mas alguém precisa olhar o `fleet.dlq`.
 4. **Marcadores de delete crescem para sempre.** Falta uma limpeza offline.
 5. **Retenção infinita no Kafka** não é viável em produção; lá, o replay partiria de um snapshot.
 6. **O writer não testa transações concorrentes** (grava uma coisa de cada vez).
 
 ## 9. Em aberto (revisar antes da entrega)
 
-- [ ] Pular mensagem malformada ou travar a partição e alertar?
-- [ ] Confirmar a interpretação de "updates fora de ordem" (o cache segue o banco).
-- [ ] Expor `state_ver`/`pos_ver` ao leitor ou isolar em outra estrutura?
+- [x] Pular mensagem malformada ou travar a partição e alertar? → **Nenhum dos dois: DLQ** (`fleet.dlq`). Ver seção 5.
+- [x] Confirmar a interpretação de "updates fora de ordem" → **Confirmado: o cache segue a ordem de commit do banco**, não o `updated_at`. Ver seção 2.
+- [x] Expor `state_ver`/`pos_ver` ao leitor ou isolar em outra estrutura? → **Ficam no hash**, documentados como internos. Isolar exigiria scripts com várias chaves (e hash tag no cluster) sem ganho para o leitor. Ver seção 6.
 - [x] Validar no ambiente real: qual `lsn` o Debezium usa nos eventos do snapshot e o formato dos timestamps no JSON. → Snapshot usa um LSN único (o ponto consistente); timestamps em ISO com µs. Ver seção 4.

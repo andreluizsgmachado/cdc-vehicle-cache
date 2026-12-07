@@ -101,13 +101,13 @@ Automated: `BehaviorTests.B8_full_replay_rebuilds_the_identical_cache` · **e2e 
 | B15 | **Given** an update or delete on the append-only `positions` table **when** it is consumed **then** it is ignored | `DebeziumParserTests.Positions_are_append_only` |
 | B16 | **Given** a real Debezium delete, whose before-image has placeholder values for `NOT NULL` columns **when** it is parsed **then** only the primary key is used | `RealDebeziumEventsTests.Vehicle_events_parse_as_expected` |
 | B17 | **Given** the real captured events **when** applied in reverse order **then** the view is still correct | `RealDebeziumEventsTests.Real_events_in_reverse_order_still_produce_the_correct_view` |
-| B18 | **Given** a malformed event **when** it is consumed **then** it is logged and skipped | `DebeziumParserTests.Malformed_json_raises_format_exception` (parser); the skip itself is in `CdcProjectionWorker` and **not automated** |
-| B19 | **Given** Valkey is unavailable **when** an event must be applied **then** the worker retries with backoff and never skips it | **Not automated** (retry loop in `CdcProjectionWorker.ApplyWithRetryAsync`) |
+| B18 | **Given** a malformed event **when** it is consumed **then** the original record is sent to `fleet.dlq` with the error, it is not applied, and a DLQ failure is retried until it succeeds | `CdcMessageHandlerTests.B18_*`, `DebeziumParserTests.Malformed_json_raises_format_exception` |
+| B19 | **Given** Valkey is unavailable **when** an event must be applied **then** the worker retries with backoff and never skips it | `CdcMessageHandlerTests.B19_valkey_outage_is_retried_and_the_event_is_never_skipped` (in-memory store double) |
 | B20 | **Given** the verifier **when** an event is missing or a vehicle is absent **then** it reports a mismatch (the oracle can fail) | `VerifierTests.Losing_an_event_is_detected`, `VerifierTests.Missing_vehicle_is_detected` |
 | B21 | **Given** the worker deployment **when** inspected **then** it has no database address or credentials ("CDC only" is structural) | Manifest `k8s/app/worker.yaml` (review, not a test) |
 
 ## Known gaps
 
-- B18 and B19 are covered by code review only; automating them would need a fault-injecting Valkey/Kafka double.
+- B18 and B19 are tested against in-memory doubles, not a real Valkey/Kafka outage (that would need fault injection, e.g. Toxiproxy). The e2e does not inject a malformed event.
 - The e2e proves the view is **correct** after the crash; it does not count **how many** events were re-delivered.
 - The mutation check (a blind write makes the convergence test fail) was done once manually, not in CI.
