@@ -1,19 +1,16 @@
 using Confluent.Kafka;
 using Microsoft.Extensions.Options;
-using VehicleCache.Core;
-using VehicleCache.Core.Valkey;
 
 namespace VehicleCache.Worker;
 
 /// <summary>
-/// Consumes both CDC topics and projects them into the Valkey view.
-/// Delivery is at-least-once: an offset is stored only after Valkey acknowledged the write,
-/// which is safe because every write is idempotent and order-independent.
+/// Consumes both CDC topics and hands each record to <see cref="CdcMessageHandler"/>.
+/// Delivery is at-least-once: an offset is stored only after the record was applied to Valkey (or stored in the
+/// dead-letter topic), which is safe because every write is idempotent and order-independent.
 /// </summary>
 public sealed class CdcProjectionWorker(
     IOptions<WorkerOptions> options,
-    DebeziumParser parser,
-    IVehicleViewStore store,
+    CdcMessageHandler handler,
     ILogger<CdcProjectionWorker> logger) : BackgroundService
 {
     // Consume() blocks; run the loop off the host startup path.
@@ -32,7 +29,8 @@ public sealed class CdcProjectionWorker(
             EnableAutoOffsetStore = false,  // ...but only offsets we explicitly stored after a successful write
         };
 
-        using var consumer = new ConsumerBuilder<Ignore, string>(config)
+        // The key is kept as raw bytes so a malformed record reaches the dead-letter topic unchanged.
+        using var consumer = new ConsumerBuilder<byte[], string>(config)
             .SetErrorHandler((_, e) => logger.LogWarning("Kafka error: {Reason} (fatal={Fatal})", e.Reason, e.IsFatal))
             .Build();
 
@@ -43,7 +41,7 @@ public sealed class CdcProjectionWorker(
         {
             while (!ct.IsCancellationRequested)
             {
-                ConsumeResult<Ignore, string> result;
+                ConsumeResult<byte[], string> result;
                 try
                 {
                     result = consumer.Consume(ct);
@@ -57,10 +55,12 @@ public sealed class CdcProjectionWorker(
 
                 if (result is null || result.IsPartitionEOF) continue;
 
-                var change = Parse(result, o);
-                var outcome = await ApplyWithRetryAsync(change, ct);
-                logger.LogDebug("{Topic}[{Partition}]@{Offset} {Change} -> {Outcome}",
-                    result.Topic, result.Partition.Value, result.Offset.Value, change.GetType().Name, outcome);
+                // Key and Value are null for null keys and Kafka tombstones, despite the non-nullable generic types.
+                var record = new CdcRecord(result.Topic, result.Partition.Value, result.Offset.Value,
+                    result.Message.Key, result.Message.Value);
+                var outcome = await handler.HandleAsync(record, ct);
+                logger.LogDebug("{Topic}[{Partition}]@{Offset} -> {Outcome}",
+                    record.Topic, record.Partition, record.Offset, outcome);
 
                 consumer.StoreOffset(result);
             }
@@ -72,44 +72,6 @@ public sealed class CdcProjectionWorker(
         finally
         {
             consumer.Close(); // commits stored offsets and leaves the group cleanly
-        }
-    }
-
-    private CdcChange Parse(ConsumeResult<Ignore, string> result, WorkerOptions o)
-    {
-        // Value is null for Kafka tombstones even though the generic type is non-nullable.
-        string? value = result.Message.Value;
-        try
-        {
-            return result.Topic == o.VehiclesTopic
-                ? parser.ParseVehicle(value)
-                : parser.ParsePosition(value);
-        }
-        catch (CdcFormatException e)
-        {
-            // Poison message: skipping keeps the partition moving. A DLQ topic is the next step (see spec).
-            logger.LogError("Skipping malformed event {Topic}[{Partition}]@{Offset}: {Reason}",
-                result.Topic, result.Partition.Value, result.Offset.Value, e.Message);
-            return new IgnoredChange("malformed");
-        }
-    }
-
-    /// <summary>Never skips a valid event: retries until Valkey accepts it, blocking this partition.</summary>
-    private async Task<ApplyOutcome> ApplyWithRetryAsync(CdcChange change, CancellationToken ct)
-    {
-        var delay = TimeSpan.FromMilliseconds(100);
-        while (true)
-        {
-            try
-            {
-                return await store.ApplyAsync(change);
-            }
-            catch (Exception e) when (e is not OperationCanceledException)
-            {
-                logger.LogWarning(e, "Valkey write failed, retrying in {Delay}", delay);
-                await Task.Delay(delay, ct);
-                delay = TimeSpan.FromMilliseconds(Math.Min(delay.TotalMilliseconds * 2, 5_000));
-            }
         }
     }
 }

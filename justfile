@@ -35,11 +35,11 @@ cdc: infra
     {{kc}} rollout status deploy/connect --timeout=300s
     just _connector
 
-# CDC topics: explicit, infinite retention, no compaction (replay from offset 0 must see every event)
+# CDC topics + dead-letter topic: explicit, infinite retention, no compaction (replay from offset 0 must see every event)
 _topics:
     #!/usr/bin/env bash
     set -euo pipefail
-    for t in fleet.public.vehicles fleet.public.positions; do
+    for t in fleet.public.vehicles fleet.public.positions fleet.dlq; do
       {{kc}} exec deploy/kafka -- /opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:9092 \
         --create --if-not-exists --topic "$t" --partitions 3 --replication-factor 1 \
         --config retention.ms=-1 --config retention.bytes=-1 --config cleanup.policy=delete

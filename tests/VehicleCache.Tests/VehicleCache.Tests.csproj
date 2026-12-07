@@ -13,6 +13,7 @@
     <ProjectReference Include="..\..\src\VehicleCache.Scenario\VehicleCache.Scenario.csproj" />
     <ProjectReference Include="..\..\src\VehicleCache.MockWriters\VehicleCache.MockWriters.csproj" />
     <ProjectReference Include="..\..\src\VehicleCache.Verifier\VehicleCache.Verifier.csproj" />
+    <ProjectReference Include="..\..\src\VehicleCache.Worker\VehicleCache.Worker.csproj" />
   </ItemGroup>
   <ItemGroup>
     <None Include="..\..\db\schema.sql" Link="schema.sql" CopyToOutputDirectory="PreserveNewest" />

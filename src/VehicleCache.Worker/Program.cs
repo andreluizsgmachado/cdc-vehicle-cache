@@ -19,6 +19,8 @@ builder.Services.AddSingleton<IVehicleViewStore>(sp =>
     new ValkeyVehicleViewStore(sp.GetRequiredService<IConnectionMultiplexer>()));
 builder.Services.AddSingleton(sp =>
     new DebeziumParser(TimeSpan.FromSeconds(sp.GetRequiredService<IOptions<WorkerOptions>>().Value.MaxFutureSkewSeconds)));
+builder.Services.AddSingleton<IDeadLetterSink, KafkaDeadLetterSink>();
+builder.Services.AddSingleton<CdcMessageHandler>();
 builder.Services.AddHostedService<CdcProjectionWorker>();
 
 builder.Build().Run();
